@@ -1,0 +1,67 @@
+name: Sync upstream
+
+on:
+  schedule:
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == '9902259/mo-miner'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      BUILD_BRANCH: build/windows-x86-64-v3-20261010
+    steps:
+      - name: Fast-forward master from MoneroOcean
+        shell: bash
+        run: |
+          status=$(gh api "repos/$GH_REPO/compare/master...MoneroOcean:master?per_page=1" --jq .status)
+          case "$status" in
+            identical)
+              echo "master already matches upstream."
+              ;;
+            ahead)
+              gh api --method POST "repos/$GH_REPO/merge-upstream" \
+                -f branch=master --jq .message
+              ;;
+            *)
+              echo "::error::Fork master has local commits. Review its history before syncing."
+              exit 1
+              ;;
+          esac
+
+      - name: Open or reuse the build-branch pull request
+        shell: bash
+        run: |
+          upstream_commits=$(gh api \
+            "repos/$GH_REPO/compare/${BUILD_BRANCH//\//%2F}...master?per_page=1" \
+            --jq .ahead_by)
+          if [[ "$upstream_commits" == 0 ]]; then
+            echo "The build branch already contains master."
+            exit 0
+          fi
+
+          existing_pr=$(gh api --method GET "repos/$GH_REPO/pulls" \
+            -f state=open -f base="$BUILD_BRANCH" -f head="${GH_REPO%%/*}:master" \
+            --jq '.[0].html_url // empty')
+          if [[ -n "$existing_pr" ]]; then
+            echo "Integration pull request already tracks master: $existing_pr"
+            exit 0
+          fi
+
+          gh api --method POST "repos/$GH_REPO/pulls" \
+            -f base="$BUILD_BRANCH" -f head=master \
+            -f title='Merge upstream updates into the x86-64-v3 build branch' \
+            -f body='This pull request tracks the fork’s master branch. Use a merge commit to preserve upstream history and the fork’s build changes.' \
+            --jq .html_url
